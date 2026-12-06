@@ -1,21 +1,18 @@
 package com.karaoketune.app;
 
-/** Ecualizador de 5 bandas. */
+/** Ecualizador de 3 bandas: graves, medios y agudos. */
 public final class Equalizer {
 
-    public static final int[] FREQS = {100, 300, 1000, 3000, 8000};
-    public static final String[] LABELS = {
-            "Graves (100 Hz)", "Medios-graves (300 Hz)", "Medios (1 kHz)",
-            "Presencia (3 kHz)", "Brillo (8 kHz)"};
+    public static final int[] FREQS = {150, 1500, 6000};
 
-    /** Aplica el ecualizador (ganancias en dB, de -12 a +12). */
+    /** Aplica el ecualizador (una ganancia en dB por banda, de -12 a +12). */
     public static void apply(float[] x, int sr, float[] gainsDb) {
         Biquad[] bands = new Biquad[FREQS.length];
         for (int i = 0; i < FREQS.length; i++) {
             float g = gainsDb[i];
             if (i == 0) bands[i] = Biquad.lowShelf(sr, FREQS[i], g);
             else if (i == FREQS.length - 1) bands[i] = Biquad.highShelf(sr, FREQS[i], g);
-            else bands[i] = Biquad.peaking(sr, FREQS[i], 1.0, g);
+            else bands[i] = Biquad.peaking(sr, FREQS[i], 0.8, g);
         }
         for (Biquad b : bands) {
             if (b == null) continue;

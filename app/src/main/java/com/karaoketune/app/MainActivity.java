@@ -1,14 +1,16 @@
 package com.karaoketune.app;
 
 import android.Manifest;
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.media.MediaPlayer;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -20,19 +22,17 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
-import android.widget.Spinner;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
@@ -43,274 +43,364 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
 
-    private static final int REQ_PERMS = 1;
-    private static final int REQ_CAPTURE = 2;
+    private static final int REQ_PERMS = 1, REQ_CAPTURE = 2;
 
-    private static final int ACCENT = Color.parseColor("#FF4F8B");
-    private static final int GOLD = Color.parseColor("#FFD166");
-    private static final int BG = Color.parseColor("#14121F");
-    private static final int CARD = Color.parseColor("#1F1C2E");
+    // Un color de texto distinto para cada ventana
+    private static final int[] COLORS = {
+            0xFFFFFFFF,   // 01 Grabar   - blanco
+            0xFFFFC72C,   // 02 Tono     - amarillo
+            0xFF4D7CFF,   // 03 Espacio  - azul
+            0xFFFF3B30,   // 04 Color    - rojo
+            0xFF1ED6C3,   // 05 Mezcla   - turquesa
+            0xFFFF6B1A};  // 06 Ajustes  - naranja
+    private static final String[] TITLES = {"GRABAR", "TONO", "ESPACIO", "COLOR", "MEZCLA", "AJUSTES"};
+    private static final String[] KEYS = {
+            "DO", "DO#", "RE", "RE#", "MI", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "SI"};
+    private static final String[] SCALES = {
+            "CROMÁTICA", "MAYOR", "MENOR", "MENOR ARMÓNICA", "PENTA MAYOR", "PENTA MENOR", "BLUES"};
+    private static final String[] FORMATS = {"M4A  LIGERO", "WAV  MÁXIMA CALIDAD"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
 
-    private Button recBtn, processBtn, playBtn, saveBtn, shareBtn;
-    private TextView status, timer;
-    private Switch autotuneSw;
-    private Spinner keySp, scaleSp;
-    private final List<Runnable> savers = new ArrayList<>();
+    private Pager pager;
+    private Ui.Indicator indicator;
+    private Ui.PlayButton playBtn;
+    private Ui.RecordButton recBtn;
+    private TextView timer, recStatus, swipeHint, barText, exportBtn, exportHint;
+    private View progressLine;
+    private int barColor = COLORS[0];
 
     private MediaPlayer player;
     private File renderedFile;
-    private boolean renderedUpToDate = false;
-    private Uri savedUri;
-    private boolean processing = false;
+    private boolean renderedUpToDate = false, processing = false, wasRunning = false;
 
-    // Valores de los controles
-    private int speed, strength, room, damp, revMix, voiceVol, musicVol, offset;
-    private final int[] eq = new int[5];
+    // ------------------------------------------------------------------ Ciclo de vida
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        getWindow().setStatusBarColor(Color.BLACK);
+        getWindow().setNavigationBarColor(Color.BLACK);
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
         prefs = getSharedPreferences("ajustes", MODE_PRIVATE);
         renderedFile = new File(getCacheDir(), "mezcla.wav");
+        Ui.initFonts(this);
         buildUi();
         ui.post(tick);
     }
 
-    // ------------------------------------------------------------------ UI
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        stopPlayer();
+        super.onDestroy();
+    }
+
+    private int dp(float v) { return Math.round(Ui.dp(this, v)); }
+
+    // ------------------------------------------------------------------ Interfaz
 
     private void buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        pager = new Pager(this);
+        pager.addPage(buildRecordPage());
+        pager.addPage(buildTonePage());
+        pager.addPage(buildSpacePage());
+        pager.addPage(buildColorPage());
+        pager.addPage(buildMixPage());
+        pager.addPage(buildSettingsPage());
+        pager.setListener(i -> onPageChanged(i));
+        root.addView(pager, new FrameLayout.LayoutParams(-1, -1));
+
+        root.addView(buildBottomBar(), new FrameLayout.LayoutParams(-1, dp(72), Gravity.BOTTOM));
+
+        setContentView(root);
+        pager.setMaxPage(hasRecording() ? TITLES.length - 1 : 0);
+        refreshBar();
+    }
+
+    /** Estructura común: número grande, figura geométrica y título. */
+    private LinearLayout pageFrame(int idx, int glyph, ViewGroup[] outerHolder) {
+        int color = COLORS[idx];
+        FrameLayout outer = new FrameLayout(this);
+        outer.setBackgroundColor(Color.BLACK);
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        root.setPadding(pad, pad, pad, dp(40));
-        sv.addView(root);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(32), dp(40), dp(32), dp(96));
+        sv.addView(col);
+        outer.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
-        TextView title = new TextView(this);
-        title.setText("🎤 KaraokeTune");
-        title.setTextSize(26);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(Color.WHITE);
-        root.addView(title);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView num = Ui.text(this, String.format(Locale.ROOT, "%02d", idx + 1), 64, color, Ui.light, 0f);
+        head.addView(num, new LinearLayout.LayoutParams(0, -2, 1));
+        if (glyph >= 0) head.addView(new Ui.Glyph(this, glyph, color), new LinearLayout.LayoutParams(dp(34), dp(34)));
+        col.addView(head);
 
-        TextView hint = text("Pon la música en cualquier app (YouTube, Spotify…), vuelve aquí y pulsa Grabar. "
-                + "Usa auriculares para que la música no se cuele en el micrófono.", 13, Color.LTGRAY);
-        root.addView(hint);
+        TextView title = Ui.text(this, TITLES[idx], 13, color, Ui.medium, 0.4f);
+        title.setPadding(0, dp(6), 0, 0);
+        col.addView(title);
+        View bar = new View(this);
+        bar.setBackgroundColor(color);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(32), dp(4));
+        blp.topMargin = dp(14);
+        blp.bottomMargin = dp(36);
+        col.addView(bar, blp);
 
-        // --- Grabación
-        LinearLayout recCard = card(root, "Grabación");
-        timer = text("00:00", 40, Color.WHITE);
-        timer.setGravity(Gravity.CENTER);
-        timer.setTypeface(Typeface.MONOSPACE);
-        recCard.addView(timer);
-        recBtn = button("● GRABAR", ACCENT);
+        outerHolder[0] = outer;
+        return col;
+    }
+
+    private View buildRecordPage() {
+        int color = COLORS[0];
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(32), dp(56), dp(32), dp(96));
+        col.setBackgroundColor(Color.BLACK);
+
+        TextView logo = Ui.text(this, "KaraokeTune", 50, color, Ui.logo, 0f);
+        logo.setGravity(Gravity.CENTER);
+        col.addView(logo);
+        TextView ver = Ui.text(this, "VERSIÓN 2.0", 10, Ui.alpha(color, 0.45f), Ui.medium, 0.5f);
+        ver.setGravity(Gravity.CENTER);
+        ver.setPadding(0, dp(10), 0, 0);
+        col.addView(ver);
+
+        col.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+
+        recBtn = new Ui.RecordButton(this);
         recBtn.setOnClickListener(v -> onRecordClick());
-        recCard.addView(recBtn);
-        status = text("", 13, GOLD);
-        status.setGravity(Gravity.CENTER);
-        recCard.addView(status);
+        col.addView(recBtn, new LinearLayout.LayoutParams(dp(176), dp(176)));
 
-        // --- Autotune
-        LinearLayout at = card(root, "Autotune");
-        autotuneSw = new Switch(this);
-        autotuneSw.setText("Activar autotune");
-        autotuneSw.setTextColor(Color.WHITE);
-        autotuneSw.setChecked(prefs.getBoolean("at", true));
-        autotuneSw.setOnCheckedChangeListener((c, on) -> changed());
-        savers.add(() -> prefs.edit().putBoolean("at", autotuneSw.isChecked()).apply());
-        at.addView(autotuneSw);
+        timer = Ui.text(this, "00:00", 44, color, Ui.light, 0.05f);
+        timer.setGravity(Gravity.CENTER);
+        timer.setPadding(0, dp(28), 0, 0);
+        col.addView(timer);
 
-        at.addView(text("Tonalidad", 14, Color.LTGRAY));
-        keySp = spinner(AutoTune.KEYS, "key", 0);
-        at.addView(keySp);
-        at.addView(text("Escala", 14, Color.LTGRAY));
-        scaleSp = spinner(AutoTune.SCALE_NAMES, "scale", 1);
-        at.addView(scaleSp);
+        recStatus = Ui.text(this, "PULSA PARA GRABAR", 10, Ui.alpha(color, 0.5f), Ui.medium, 0.35f);
+        recStatus.setGravity(Gravity.CENTER);
+        recStatus.setPadding(0, dp(12), 0, 0);
+        col.addView(recStatus);
 
-        slider(at, "Velocidad de corrección", "speed", 0, 200, 15, " ms", v -> speed = v,
-                "0 ms = efecto robótico. Más alto = más natural.");
-        slider(at, "Intensidad", "strength", 0, 100, 100, " %", v -> strength = v, null);
+        col.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
 
-        // --- Reverb
-        LinearLayout rv = card(root, "Reverb");
-        slider(rv, "Cantidad (mezcla)", "revmix", 0, 100, 25, " %", v -> revMix = v, null);
-        slider(rv, "Tamaño de la sala", "room", 0, 100, 50, " %", v -> room = v, null);
-        slider(rv, "Amortiguación", "damp", 0, 100, 50, " %", v -> damp = v,
-                "Más alto = sonido más cálido y apagado.");
+        swipeHint = Ui.text(this, "DESLIZA PARA EDITAR   →", 10, color, Ui.medium, 0.35f);
+        swipeHint.setGravity(Gravity.CENTER);
+        col.addView(swipeHint);
+        return col;
+    }
 
-        // --- Ecualizador
-        LinearLayout eqc = card(root, "Ecualizador de la voz");
-        for (int i = 0; i < 5; i++) {
-            final int idx = i;
-            slider(eqc, Equalizer.LABELS[i], "eq" + i, -12, 12, 0, " dB", v -> eq[idx] = v, null);
-        }
+    private View buildTonePage() {
+        ViewGroup[] h = new ViewGroup[1];
+        LinearLayout col = pageFrame(1, Ui.Glyph.TRIANGLE, h);
+        int c = COLORS[1];
+        toggle(col, c, "AUTOTUNE", "at", true);
+        selector(col, c, "TONALIDAD", KEYS, "key", 0);
+        selector(col, c, "ESCALA", SCALES, "scale", 1);
+        space(col, 12);
+        slider(col, c, "CORRECCIÓN", "speed", 0, 200, 15, " MS", false, "ROBOT", "NATURAL");
+        slider(col, c, "INTENSIDAD", "strength", 0, 100, 100, " %", false, null, null);
+        return h[0];
+    }
 
-        // --- Mezcla
-        LinearLayout mx = card(root, "Mezcla");
-        slider(mx, "Volumen de la voz", "vvol", 0, 200, 100, " %", v -> voiceVol = v, null);
-        slider(mx, "Volumen de la música", "mvol", 0, 200, 80, " %", v -> musicVol = v, null);
-        slider(mx, "Sincronizar voz", "offset", -500, 500, 0, " ms", v -> offset = v,
-                "Si tu voz suena tarde (p. ej. con auriculares Bluetooth), súbelo para adelantarla.");
+    private View buildSpacePage() {
+        ViewGroup[] h = new ViewGroup[1];
+        LinearLayout col = pageFrame(2, Ui.Glyph.CIRCLE, h);
+        int c = COLORS[2];
+        slider(col, c, "REVERB", "revmix", 0, 100, 25, " %", false, "SECO", "HÚMEDO");
+        slider(col, c, "SALA", "room", 0, 100, 50, " %", false, "PEQUEÑA", "CATEDRAL");
+        return h[0];
+    }
 
-        // --- Resultado
-        LinearLayout res = card(root, "Resultado");
-        processBtn = button("⚙ PROCESAR Y ESCUCHAR", Color.parseColor("#7B61FF"));
-        processBtn.setOnClickListener(v -> processAndPlay());
-        res.addView(processBtn);
-        playBtn = button("▶ ESCUCHAR / PARAR", Color.parseColor("#3A3550"));
+    private View buildColorPage() {
+        ViewGroup[] h = new ViewGroup[1];
+        LinearLayout col = pageFrame(3, Ui.Glyph.SQUARE, h);
+        int c = COLORS[3];
+        String[] names = {"GRAVES", "MEDIOS", "AGUDOS"};
+        for (int i = 0; i < 3; i++) slider(col, c, names[i], "eq" + i, -12, 12, 0, " DB", true, null, null);
+        return h[0];
+    }
+
+    private View buildMixPage() {
+        ViewGroup[] h = new ViewGroup[1];
+        LinearLayout col = pageFrame(4, Ui.Glyph.HALF, h);
+        int c = COLORS[4];
+        slider(col, c, "VOZ", "vvol", 0, 200, 100, " %", false, null, null);
+        slider(col, c, "MÚSICA", "mvol", 0, 200, 80, " %", false, null, null);
+        space(col, 28);
+        exportBtn = Ui.button(this, "", c, true);
+        exportBtn.setOnClickListener(v -> export());
+        col.addView(exportBtn, new LinearLayout.LayoutParams(-1, dp(56)));
+        exportHint = Ui.text(this, "", 10, Ui.alpha(c, 0.5f), Ui.medium, 0.3f);
+        exportHint.setGravity(Gravity.CENTER);
+        exportHint.setPadding(0, dp(14), 0, 0);
+        col.addView(exportHint);
+        refreshExportLabels();
+        return h[0];
+    }
+
+    private View buildSettingsPage() {
+        ViewGroup[] h = new ViewGroup[1];
+        LinearLayout col = pageFrame(5, Ui.Glyph.BARS, h);
+        int c = COLORS[5];
+
+        ImageView tribal = new ImageView(this);
+        tribal.setImageResource(R.drawable.tribal);
+        tribal.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        tribal.setAlpha(0.14f);
+        tribal.setPadding(dp(24), dp(80), dp(24), dp(80));
+        h[0].addView(tribal, 0, new FrameLayout.LayoutParams(-1, -1));
+
+        selector(col, c, "FORMATO", FORMATS, "format", 0);
+        Ui.Toggle share = toggle(col, c, "EXPORTAR CON COMPARTIR", "share", true);
+        share.setListener(v -> { prefs.edit().putBoolean("share", v == 1).apply(); refreshExportLabels(); });
+        space(col, 8);
+        slider(col, c, "SINCRONIZAR VOZ", "offset", -500, 500, 0, " MS", true, "RETRASAR", "ADELANTAR");
+        space(col, 28);
+        TextView reset = Ui.button(this, "RESTABLECER AJUSTES", c, false);
+        reset.setOnClickListener(v -> {
+            boolean asked = prefs.getBoolean("askedNotif", false);
+            prefs.edit().clear().putBoolean("askedNotif", asked).apply();
+            stopPlayer();
+            recreate();
+        });
+        col.addView(reset, new LinearLayout.LayoutParams(-1, dp(56)));
+        TextView foot = Ui.text(this, "KARAOKETUNE 2.0", 9, Ui.alpha(c, 0.4f), Ui.medium, 0.5f);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(0, dp(28), 0, 0);
+        col.addView(foot);
+        return h[0];
+    }
+
+    private View buildBottomBar() {
+        FrameLayout bar = new FrameLayout(this);
+        bar.setBackgroundColor(Color.BLACK);
+
+        progressLine = new View(this);
+        progressLine.setPivotX(0);
+        progressLine.setScaleX(0);
+        bar.addView(progressLine, new FrameLayout.LayoutParams(-1, dp(2), Gravity.TOP));
+
+        indicator = new Ui.Indicator(this, TITLES.length);
+        indicator.setListener(i -> pager.goTo(i));
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL);
+        ilp.leftMargin = dp(28);
+        bar.addView(indicator, ilp);
+
+        barText = Ui.text(this, "", 9, Color.WHITE, Ui.medium, 0.35f);
+        barText.setGravity(Gravity.CENTER);
+        bar.addView(barText, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+        playBtn = new Ui.PlayButton(this);
         playBtn.setOnClickListener(v -> togglePlay());
-        res.addView(playBtn);
-        saveBtn = button("💾 GUARDAR EN MÚSICA", Color.parseColor("#2E9E6A"));
-        saveBtn.setOnClickListener(v -> save(false));
-        res.addView(saveBtn);
-        shareBtn = button("📤 COMPARTIR", Color.parseColor("#3A3550"));
-        shareBtn.setOnClickListener(v -> save(true));
-        res.addView(shareBtn);
-
-        setContentView(sv);
-        updateButtons();
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL);
+        plp.rightMargin = dp(20);
+        bar.addView(playBtn, plp);
+        return bar;
     }
 
-    private interface IntSetter { void set(int v); }
-
-    private void slider(LinearLayout parent, String label, String key, int min, int max, int def,
-                        String unit, IntSetter setter, String help) {
-        TextView tv = text("", 14, Color.WHITE);
-        tv.setPadding(0, dp(10), 0, 0);
-        parent.addView(tv);
-        SeekBar sb = new SeekBar(this);
-        sb.setMax(max - min);
-        int start = prefs.getInt(key, def);
-        sb.setProgress(start - min);
-        setter.set(start);
-        tv.setText(label + ": " + start + unit);
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                int v = p + min;
-                setter.set(v);
-                tv.setText(label + ": " + v + unit);
-                if (user) changed();
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) { }
-            @Override public void onStopTrackingTouch(SeekBar s) { }
-        });
-        sb.setOnLongClickListener(v -> { sb.setProgress(def - min); changed(); return true; });
-        savers.add(() -> prefs.edit().putInt(key, sb.getProgress() + min).apply());
-        parent.addView(sb);
-        if (help != null) parent.addView(text(help, 12, Color.GRAY));
+    private void onPageChanged(int i) {
+        int to = COLORS[i];
+        ValueAnimator a = ValueAnimator.ofObject(new ArgbEvaluator(), barColor, to);
+        a.setDuration(300);
+        a.addUpdateListener(an -> { barColor = (int) an.getAnimatedValue(); refreshBar(); });
+        a.start();
     }
 
-    private Spinner spinner(String[] items, String key, int def) {
-        Spinner sp = new Spinner(this);
-        ArrayAdapter<String> ad = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, items);
-        sp.setAdapter(ad);
-        sp.setSelection(prefs.getInt(key, def));
-        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { changed(); }
-            @Override public void onNothingSelected(AdapterView<?> p) { }
-        });
-        savers.add(() -> prefs.edit().putInt(key, sp.getSelectedItemPosition()).apply());
-        return sp;
+    private void refreshBar() {
+        indicator.set(pager.getCurrent(), pager.getMaxPage(), barColor);
+        playBtn.setColor(barColor);
+        barText.setTextColor(barColor);
+        progressLine.setBackgroundColor(barColor);
+        boolean can = !RecordService.running && hasRecording() && !processing;
+        playBtn.setEnabled(can || player != null);
+        exportBtn.setAlpha(can ? 1f : 0.35f);
+        exportBtn.setEnabled(can);
     }
 
-    private LinearLayout card(LinearLayout root, String title) {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(14);
-        c.setPadding(p, p, p, p);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(dp(16));
-        c.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(14);
-        root.addView(c, lp);
-        TextView t = text(title.toUpperCase(Locale.ROOT), 13, ACCENT);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setLetterSpacing(0.1f);
-        c.addView(t);
-        return c;
+    private void refreshExportLabels() {
+        boolean share = prefs.getBoolean("share", true);
+        exportBtn.setText(share ? "EXPORTAR Y COMPARTIR" : "EXPORTAR");
+        exportHint.setText(share ? "SE ABRIRÁ COMPARTIR: WHATSAPP, CORREO..." : "SE GUARDARÁ EN MÚSICA / KARAOKETUNE");
     }
 
-    private TextView text(String s, float size, int color) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(color);
+    private void space(LinearLayout col, int h) {
+        col.addView(new View(this), new LinearLayout.LayoutParams(1, dp(h)));
+    }
+
+    // ------------------------------------------------------------------ Controles
+
+    private void slider(LinearLayout col, int color, String label, String key, int min, int max,
+                        int def, String unit, boolean center, String l, String r) {
+        Ui.LineSlider s = new Ui.LineSlider(this, label, min, max, prefs.getInt(key, def), def,
+                unit, color, center, l, r);
+        s.setListener(v -> { prefs.edit().putInt(key, v).apply(); changed(); });
+        col.addView(s, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private Ui.Toggle toggle(LinearLayout col, int color, String label, String key, boolean def) {
+        Ui.Toggle t = new Ui.Toggle(this, label, prefs.getBoolean(key, def), color);
+        t.setListener(v -> { prefs.edit().putBoolean(key, v == 1).apply(); changed(); });
+        col.addView(t, new LinearLayout.LayoutParams(-1, -2));
         return t;
     }
 
-    private Button button(String s, int color) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setTextColor(Color.WHITE);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(28));
-        b.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        lp.topMargin = dp(10);
-        b.setLayoutParams(lp);
-        return b;
+    private void selector(LinearLayout col, int color, String label, String[] items, String key, int def) {
+        Ui.Selector s = new Ui.Selector(this, label, items, prefs.getInt(key, def), color);
+        s.setListener(v -> { prefs.edit().putInt(key, v).apply(); changed(); });
+        col.addView(s, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-
-    private void changed() {
-        renderedUpToDate = false;
-        savedUri = null;
-    }
+    private void changed() { renderedUpToDate = false; }
 
     private boolean hasRecording() {
         File v = RecordService.voiceFile(this);
         return v.exists() && v.length() > 44100;
     }
 
-    private void updateButtons() {
-        boolean rec = RecordService.running;
-        recBtn.setText(rec ? "■ DETENER" : "● GRABAR");
-        boolean can = !rec && !processing && hasRecording();
-        processBtn.setEnabled(can);
-        playBtn.setEnabled(can);
-        saveBtn.setEnabled(can);
-        shareBtn.setEnabled(can);
-        float a = can ? 1f : 0.4f;
-        processBtn.setAlpha(a); playBtn.setAlpha(a); saveBtn.setAlpha(a); shareBtn.setAlpha(a);
-    }
+    // ------------------------------------------------------------------ Estado periódico
 
-    private boolean wasRunning = false;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (RecordService.running) {
+            boolean rec = RecordService.running;
+            recBtn.setRecording(rec);
+            if (rec) {
                 long s = (System.currentTimeMillis() - RecordService.startedAt) / 1000;
                 timer.setText(String.format(Locale.ROOT, "%02d:%02d", s / 60, s % 60));
-                if (!wasRunning) {
-                    status.setText(RecordService.capturingMusic
-                            ? "Grabando voz + audio interno" : "Grabando solo la voz");
+                recStatus.setText(RecordService.capturingMusic ? "GRABANDO VOZ + AUDIO INTERNO" : "GRABANDO SOLO VOZ");
+                if (pager.getMaxPage() != 0) pager.setMaxPage(0);
+            } else {
+                if (wasRunning) {
+                    recStatus.setText("TOMA LISTA");
+                    changed();
+                } else if (!hasRecording()) {
+                    recStatus.setText("PULSA PARA GRABAR");
+                } else if (recStatus.getText().length() == 0 || "PULSA PARA GRABAR".contentEquals(recStatus.getText())) {
+                    recStatus.setText("TOMA LISTA");
                 }
-            } else if (wasRunning) {
-                status.setText("Grabación lista. Ajusta los efectos y pulsa Procesar.");
-                changed();
+                int want = hasRecording() ? TITLES.length - 1 : 0;
+                if (pager.getMaxPage() != want) pager.setMaxPage(want);
             }
+            swipeHint.setVisibility(!rec && hasRecording() ? View.VISIBLE : View.INVISIBLE);
             if (RecordService.lastError != null) {
                 Toast.makeText(MainActivity.this, RecordService.lastError, Toast.LENGTH_LONG).show();
                 RecordService.lastError = null;
             }
-            wasRunning = RecordService.running;
-            updateButtons();
+            wasRunning = rec;
+            refreshBar();
             ui.postDelayed(this, 300);
         }
     };
 
-    // ------------------------------------------------------------ Grabar
+    // ------------------------------------------------------------------ Grabar
 
     private void onRecordClick() {
         if (RecordService.running) {
@@ -324,8 +414,7 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             need.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotif", false)
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             need.add(Manifest.permission.POST_NOTIFICATIONS);
             prefs.edit().putBoolean("askedNotif", true).apply();
         }
@@ -342,15 +431,12 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             askCapture();
         } else {
-            Toast.makeText(this, "Necesito permiso de micrófono para grabar tu voz",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Hace falta permiso de micrófono para grabar tu voz", Toast.LENGTH_LONG).show();
         }
     }
 
     private void askCapture() {
         MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
-        Toast.makeText(this, "Acepta el aviso para grabar el sonido del móvil",
-                Toast.LENGTH_SHORT).show();
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
     }
 
@@ -364,58 +450,67 @@ public class MainActivity extends Activity {
             i.putExtra(RecordService.EXTRA_CODE, code);
             i.putExtra(RecordService.EXTRA_DATA, data);
         } else {
-            Toast.makeText(this, "Sin permiso de audio interno: se grabará solo tu voz",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Sin permiso de audio interno: se grabará solo tu voz", Toast.LENGTH_LONG).show();
         }
         startForegroundService(i);
     }
 
-    // ---------------------------------------------------------- Procesar
+    // ------------------------------------------------------------------ Procesar
 
     private AudioProcessor.Params params() {
         AudioProcessor.Params p = new AudioProcessor.Params();
-        p.autotuneOn = autotuneSw.isChecked();
-        p.key = keySp.getSelectedItemPosition();
-        p.scale = scaleSp.getSelectedItemPosition();
-        p.speedMs = speed;
-        p.strength = strength / 100f;
-        for (int i = 0; i < 5; i++) p.eqDb[i] = eq[i];
-        p.reverbRoom = room / 100f;
-        p.reverbDamp = damp / 100f;
-        p.reverbMix = revMix / 100f;
-        p.voiceVol = voiceVol / 100f;
-        p.musicVol = musicVol / 100f;
-        p.offsetMs = offset;
+        p.autotuneOn = prefs.getBoolean("at", true);
+        p.key = prefs.getInt("key", 0);
+        p.scale = prefs.getInt("scale", 1);
+        p.speedMs = prefs.getInt("speed", 15);
+        p.strength = prefs.getInt("strength", 100) / 100f;
+        for (int i = 0; i < p.eqDb.length; i++) p.eqDb[i] = prefs.getInt("eq" + i, 0);
+        p.reverbMix = prefs.getInt("revmix", 25) / 100f;
+        p.reverbRoom = prefs.getInt("room", 50) / 100f;
+        p.reverbDamp = 0.5f;
+        p.voiceVol = prefs.getInt("vvol", 100) / 100f;
+        p.musicVol = prefs.getInt("mvol", 80) / 100f;
+        p.offsetMs = prefs.getInt("offset", 0);
         return p;
     }
 
-    private void processAndPlay() { render(this::startPlayer); }
+    private void showProgress(String label, float f) {
+        barText.setText(label + "  " + Math.round(f * 100) + " %");
+        progressLine.setScaleX(f);
+        playBtn.setProgress(f);
+    }
+
+    private void clearProgress(String msg) {
+        barText.setText(msg);
+        progressLine.setScaleX(0);
+        playBtn.setProgress(-1);
+    }
 
     private void render(Runnable after) {
         if (processing) return;
         if (renderedUpToDate && renderedFile.exists()) { after.run(); return; }
         stopPlayer();
         processing = true;
-        updateButtons();
+        refreshBar();
         final AudioProcessor.Params p = params();
-        status.setText("Procesando… 0%");
+        showProgress("PROCESANDO", 0);
         new Thread(() -> {
             try {
                 AudioProcessor.render(RecordService.voiceFile(this), RecordService.musicFile(this),
-                        renderedFile, p, f -> ui.post(() ->
-                                status.setText("Procesando… " + Math.round(f * 100) + "%")));
+                        renderedFile, p, f -> ui.post(() -> showProgress("PROCESANDO", f)));
                 ui.post(() -> {
                     processing = false;
                     renderedUpToDate = true;
-                    status.setText("¡Listo!");
-                    updateButtons();
+                    clearProgress("");
+                    refreshBar();
                     after.run();
                 });
             } catch (Throwable e) {
                 ui.post(() -> {
                     processing = false;
-                    status.setText("Error al procesar: " + e.getMessage());
-                    updateButtons();
+                    clearProgress("ERROR");
+                    refreshBar();
+                    Toast.makeText(this, "Error al procesar: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
         }).start();
@@ -434,9 +529,9 @@ public class MainActivity extends Activity {
             player.setOnCompletionListener(mp -> stopPlayer());
             player.prepare();
             player.start();
-            status.setText("Reproduciendo… (pulsa Escuchar/Parar para detener)");
+            playBtn.setPlaying(true);
         } catch (Exception e) {
-            status.setText("No se pudo reproducir: " + e.getMessage());
+            Toast.makeText(this, "No se pudo reproducir", Toast.LENGTH_SHORT).show();
             stopPlayer();
         }
     }
@@ -447,61 +542,85 @@ public class MainActivity extends Activity {
             player.release();
             player = null;
         }
+        if (playBtn != null) playBtn.setPlaying(false);
     }
 
-    // ----------------------------------------------------------- Guardar
+    // ------------------------------------------------------------------ Exportar
 
-    private void save(boolean share) {
+    private void export() {
         render(() -> {
-            if (savedUri == null) {
+            processing = true;
+            refreshBar();
+            final boolean m4a = prefs.getInt("format", 0) == 0;
+            final boolean share = prefs.getBoolean("share", true);
+            new Thread(() -> {
                 try {
-                    String name = "KaraokeTune_" + new SimpleDateFormat("yyyyMMdd_HHmmss",
-                            Locale.ROOT).format(new Date()) + ".wav";
-                    ContentValues v = new ContentValues();
-                    v.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
-                    v.put(MediaStore.Audio.Media.MIME_TYPE, "audio/x-wav");
-                    v.put(MediaStore.Audio.Media.RELATIVE_PATH,
-                            Environment.DIRECTORY_MUSIC + "/KaraokeTune");
-                    Uri uri = getContentResolver().insert(
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, v);
-                    if (uri == null) throw new Exception("sin acceso al almacenamiento");
-                    try (InputStream in = new FileInputStream(renderedFile);
-                         OutputStream out = getContentResolver().openOutputStream(uri)) {
-                        byte[] buf = new byte[1 << 16];
-                        int r;
-                        while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                    File dir = ShareProvider.exportDir(this);
+                    File[] old = dir.listFiles();
+                    if (old != null) for (File f : old) f.delete();
+                    String name = "KaraokeTune_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT)
+                            .format(new Date()) + (m4a ? ".m4a" : ".wav");
+                    File out = new File(dir, name);
+                    if (m4a) {
+                        M4aEncoder.encode(renderedFile, out, f -> ui.post(() -> showProgress("EXPORTANDO", f)));
+                    } else {
+                        copy(renderedFile, out);
                     }
-                    savedUri = uri;
-                    Toast.makeText(this, "Guardado en Música/KaraokeTune/" + name,
-                            Toast.LENGTH_LONG).show();
-                } catch (Exception e) {
-                    Toast.makeText(this, "Error al guardar: " + e.getMessage(),
-                            Toast.LENGTH_LONG).show();
-                    return;
+                    ui.post(() -> {
+                        processing = false;
+                        clearProgress("");
+                        refreshBar();
+                        if (share) shareFile(out);
+                        else saveToMusic(out);
+                    });
+                } catch (Throwable e) {
+                    ui.post(() -> {
+                        processing = false;
+                        clearProgress("ERROR");
+                        refreshBar();
+                        Toast.makeText(this, "Error al exportar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    });
                 }
-            } else if (!share) {
-                Toast.makeText(this, "Ya estaba guardado", Toast.LENGTH_SHORT).show();
-            }
-            if (share) {
-                Intent s = new Intent(Intent.ACTION_SEND);
-                s.setType("audio/x-wav");
-                s.putExtra(Intent.EXTRA_STREAM, savedUri);
-                s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivity(Intent.createChooser(s, "Compartir canción"));
-            }
+            }).start();
         });
     }
 
-    @Override
-    protected void onPause() {
-        super.onPause();
-        for (Runnable r : savers) r.run();
+    private void shareFile(File f) {
+        Uri uri = ShareProvider.uriFor(f);
+        Intent s = new Intent(Intent.ACTION_SEND);
+        s.setType(ShareProvider.mimeFor(f.getName()));
+        s.putExtra(Intent.EXTRA_STREAM, uri);
+        s.putExtra(Intent.EXTRA_SUBJECT, "Mi canción - KaraokeTune");
+        s.setClipData(ClipData.newRawUri(f.getName(), uri));
+        s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(s, "Compartir canción"));
     }
 
-    @Override
-    protected void onDestroy() {
-        ui.removeCallbacksAndMessages(null);
-        stopPlayer();
-        super.onDestroy();
+    private void saveToMusic(File f) {
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Audio.Media.DISPLAY_NAME, f.getName());
+            v.put(MediaStore.Audio.Media.MIME_TYPE, ShareProvider.mimeFor(f.getName()));
+            v.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/KaraokeTune");
+            Uri uri = getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) throw new Exception("sin acceso al almacenamiento");
+            try (InputStream in = new FileInputStream(f);
+                 OutputStream out = getContentResolver().openOutputStream(uri)) {
+                byte[] buf = new byte[1 << 16];
+                int r;
+                while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+            }
+            Toast.makeText(this, "Guardado en Música/KaraokeTune", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Error al guardar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void copy(File from, File to) throws java.io.IOException {
+        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+            byte[] buf = new byte[1 << 16];
+            int r;
+            while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+        }
     }
 }

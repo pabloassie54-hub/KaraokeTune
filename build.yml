@@ -19,10 +19,17 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compilar APK
-        run: gradle assembleDebug --no-daemon
+      - name: Descargar tipografia del logo (Yellowtail, licencia Apache 2.0)
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          curl -fsSL -o app/src/main/assets/fonts/Yellowtail-Regular.ttf "https://raw.githubusercontent.com/google/fonts/main/apache/yellowtail/Yellowtail-Regular.ttf" \
+          || curl -fsSL -o app/src/main/assets/fonts/Yellowtail-Regular.ttf "https://cdn.jsdelivr.net/fontsource/fonts/yellowtail@latest/latin-400-normal.ttf" \
+          || echo "No se pudo descargar la tipografia; se usara una alternativa"
+
+      - name: Compilar APK release
+        run: gradle assembleRelease --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KaraokeTune-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: KaraokeTune-2.0
+          path: app/build/outputs/apk/release/app-release.apk

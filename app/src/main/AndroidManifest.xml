@@ -11,7 +11,7 @@
         android:label="KaraokeTune"
         android:icon="@drawable/ic_launcher"
         android:largeHeap="true"
-        android:theme="@android:style/Theme.Material">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".MainActivity"
@@ -27,5 +27,11 @@
             android:name=".RecordService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="com.karaoketune.app.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

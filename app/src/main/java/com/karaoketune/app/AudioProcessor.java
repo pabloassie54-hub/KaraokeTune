@@ -25,7 +25,7 @@ public final class AudioProcessor {
         public int scale = 1;
         public float speedMs = 20f;
         public float strength = 1f;
-        public float[] eqDb = new float[5];
+        public float[] eqDb = new float[Equalizer.FREQS.length];
         public float reverbRoom = 0.5f, reverbDamp = 0.5f, reverbMix = 0.25f;
         public float voiceVol = 1f, musicVol = 0.8f;
         public int offsetMs = 0;   // positivo = adelantar la voz
